@@ -503,6 +503,70 @@ def case_hostile_frames(r):
     check("takes the flood in stride", elapsed < 3, f"— {elapsed:.1f}s")
 
 
+def send_audio(s, pcm):
+    for i in range(0, len(pcm), 4096):
+        s.sendall(frame(AUDIO, pcm[i:i + 4096]))
+
+
+def held_ms(lines):
+    """The amount the last resume played from what was held, or None."""
+    for l in reversed(lines):
+        m = re.search(r"playing the (\d+) ms held while paused", l)
+        if m:
+            return int(m.group(1))
+    return None
+
+
+def case_hold_while_paused(r):
+    """A paused phone still sends what its sink decodes (up to about a second). The receiver
+    holds it for the resume rather than playing it: played, it was the song's first second again
+    every time the queue ran out, since the phone parks at 0 and pauses."""
+    print("held while the phone is paused")
+    paused = frame(NOWPLAYING, nowplaying(False, "Ceremony", "Joy Division", "Still"))
+    playing = frame(NOWPLAYING, nowplaying(True, "Ceremony", "Joy Division", "Still"))
+
+    # Paused, then the sink's prefill: none of it may play out before the resume.
+    mark = r.mark
+    s = framed_session(r)
+    s.sendall(paused)
+    send_audio(s, tone(600))
+    time.sleep(1.0)  # played out, 600 ms would be gone by now
+    s.sendall(playing)
+    time.sleep(0.3)
+    s.close()
+    r.settle()
+    held = held_ms(r.since(mark))
+    check("holds the paused phone's audio until it resumes", held is not None and held >= 550,
+          f"— held {held}")
+
+    # A seek while paused (the end of the queue is one) drops the old spot and holds the new.
+    mark = r.mark
+    s = framed_session(r)
+    s.sendall(paused)
+    send_audio(s, tone(300))
+    s.sendall(frame(FLUSH))
+    send_audio(s, tone(600))
+    time.sleep(1.0)
+    s.sendall(playing)
+    time.sleep(0.3)
+    s.close()
+    r.settle()
+    held = held_ms(r.since(mark))
+    check("a flush while paused stays paused, holding only the new spot",
+          held is not None and 550 <= held <= 650, f"— held {held}")
+
+    # The fail-safe: more than a paused phone can hold means it is playing after all.
+    mark = r.mark
+    s = framed_session(r)
+    s.sendall(paused)
+    send_audio(s, tone(4500))
+    time.sleep(0.5)
+    s.close()
+    r.settle()
+    expect_log(r"while the phone said paused; taking it as playing",
+               "plays anyway once more arrives than a pause can explain", r.since(mark))
+
+
 def case_no_leaks(r):
     """Every case above opened and closed sessions; none of them may outlive its socket.
 
@@ -582,7 +646,7 @@ if __name__ == "__main__":
                      case_downlink, case_v1_phone, case_v0_phone,
                      case_future_version, case_desync, case_replaced,
                      case_silent_connection, case_bad_format, case_hostile_frames,
-                     case_no_leaks):
+                     case_hold_while_paused, case_no_leaks):
             case(r)
     finally:
         r.stop()

@@ -21,7 +21,33 @@ final class Player {
     /// one buffer is one TCP read — so "4 chunks" measured nothing in particular and the
     /// settings slider could not honestly be labelled.
     private var pendingFrames = 0
+    /// Every buffer scheduled on the current node and not yet played out, oldest first;
+    /// `pendingFrames` is their total. Kept so audio held for a paused phone (`phonePaused`)
+    /// survives the idle release of the output device: the engine goes, these go on the next one.
+    private var queued: [AVAudioPCMBuffer] = []
+    /// Whether the current node has played since it was built or last stopped. Only then can the
+    /// oldest queued buffer be part-played, and a paused node does not say how far: carrying it
+    /// over would replay up to one chunk (~46 ms), so it is dropped instead, a skip of at most that.
+    private var nodeHasPlayed = false
     private var started = false
+    /// The phone's own play state: `nowPlaying`'s `playing`, which is its `playWhenReady`. While it
+    /// is false nothing here plays: the node is paused with what it had, and audio that keeps
+    /// arriving is scheduled behind it and held.
+    ///
+    /// **Why the phone's word and not the audio.** The phone tees what it *decodes*, not what it
+    /// plays, and its sink keeps filling the `AudioTrack` while paused: up to about a second the
+    /// phone does not play until it resumes. Played out here, that was the Mac running on past
+    /// every pause, playing a second of the new spot after a seek while paused, and playing the
+    /// song's first second again when the queue ran out (the phone parks at 0 and pauses). Held,
+    /// it is exactly what the phone plays first on resume, so the two stay together.
+    ///
+    /// **Fail-safe, because a missed resume would be silence for good.** Only an explicit
+    /// `playing == false` sets it (a raw-stream phone never sends one), and more than
+    /// `maxHeldFrames` arriving while paused (more than a paused phone's sink can hold) is taken
+    /// as the phone playing after all.
+    private var phonePaused = false
+    private static let maxHeldMs = 4000
+    private var maxHeldFrames = Int.max
     private let lock = NSLock()
     /// How much audio is queued before playback starts. Milliseconds, converted to frames
     /// once the format is known — the one number a user can reason about.
@@ -99,6 +125,7 @@ final class Player {
     /// unlock, and a buffer completing on the render thread while `enqueue` scheduled the next one
     /// could deliver `true` then `false` the wrong way round: audio playing, the mark frozen.
     private func updateAudibleLocked() {
+        // `started` is false while the phone is paused, so held audio never counts as audible.
         let now = started && pendingFrames > 0
         guard now != audible else { return }
         audible = now
@@ -129,9 +156,20 @@ final class Player {
     /// generation bump is what makes those handlers harmless (see `flush`). Every path that
     /// drops an engine goes through here: idle release, `stop()`, a device change — three
     /// copies of this sequence is how one of them forgets the observer.
-    private func releaseEngineLocked() -> (AVAudioEngine?, AVAudioPlayerNode?) {
+    ///
+    /// `keepHeld` carries `queued` over to the next engine (see `phonePaused`) instead of
+    /// discarding it, less a part-played head (see `nodeHasPlayed`).
+    private func releaseEngineLocked(keepHeld: Bool = false) -> (AVAudioEngine?, AVAudioPlayerNode?) {
         generation &+= 1
-        pendingFrames = 0
+        if keepHeld {
+            if nodeHasPlayed, !queued.isEmpty {
+                pendingFrames -= Int(queued.removeFirst().frameLength)
+            }
+        } else {
+            queued.removeAll()
+            pendingFrames = 0
+        }
+        nodeHasPlayed = false
         started = false
         if let configObserver { NotificationCenter.default.removeObserver(configObserver) }
         configObserver = nil
@@ -148,13 +186,16 @@ final class Player {
             lock.unlock()
             return
         }
-        let (engine, node) = releaseEngineLocked()
+        // A paused phone's audio is kept for its resume; anything else idle this long is stale.
+        let (engine, node) = releaseEngineLocked(keepHeld: phonePaused)
+        let heldMs = msLocked(pendingFrames)
         lock.unlock()
         // Outside the lock, because `stop()` fires those completion handlers
         // synchronously and they take it.
         node?.stop()
         engine?.stop()
-        log?("no audio for \(Int(Self.idleTeardownDelay))s; released the output device")
+        log?("no audio for \(Int(Self.idleTeardownDelay))s; released the output device"
+            + (heldMs > 0 ? " (holding \(heldMs) ms for the phone's resume)" : ""))
     }
 
     /// The engine stopped underneath us: the output device changed, or its sample rate did.
@@ -172,7 +213,7 @@ final class Player {
     private func configurationChanged(_ changed: AVAudioEngine?) {
         lock.lock()
         guard let changed, changed === engine else { lock.unlock(); return }
-        let (engine, node) = releaseEngineLocked()
+        let (engine, node) = releaseEngineLocked(keepHeld: phonePaused)
         updateAudibleLocked()
         lock.unlock()
         node?.stop()
@@ -192,6 +233,7 @@ final class Player {
         defer { lock.unlock() }
         format = fmt
         prebufferFrames = max(1, Int(wav.sampleRate) * prebufferMs / 1000)
+        maxHeldFrames = Int(wav.sampleRate) * max(Self.maxHeldMs, 2 * prebufferMs) / 1000
         try buildLocked(fmt)
     }
 
@@ -256,7 +298,65 @@ final class Player {
         try engine.start()
         self.engine = engine
         self.node = node
+        // Audio held across an idle release (`releaseEngineLocked(keepHeld:)`) goes first.
+        for buf in queued { scheduleLocked(buf, on: node) }
         armIdleLocked()
+    }
+
+    /// Must be called with `lock` held. Schedules `buf`, already counted in `queued` and
+    /// `pendingFrames`, and uncounts it once played.
+    private func scheduleLocked(_ buf: AVAudioPCMBuffer, on node: AVAudioPlayerNode) {
+        let gen = generation
+        node.scheduleBuffer(buf) { [weak self] in
+            guard let self else { return }
+            self.lock.lock()
+            // A flush or an engine release already discarded this buffer (and recounted).
+            guard gen == self.generation else { self.lock.unlock(); return }
+            if let i = self.queued.firstIndex(where: { $0 === buf }) { self.queued.remove(at: i) }
+            self.pendingFrames -= Int(buf.frameLength)
+            self.updateAudibleLocked()
+            self.lock.unlock()
+        }
+    }
+
+    /// Must be called with `lock` held. Plays once the prebuffer is full, unless the phone is
+    /// paused. Only on a running engine: `play()` on an engine a device change has just stopped
+    /// raises an Objective-C exception; a stopped engine is about to be released by
+    /// `configurationChanged`, and the next chunk starts a fresh one.
+    private func startIfReadyLocked() {
+        guard !started, !phonePaused, pendingFrames >= prebufferFrames,
+              let node, engine?.isRunning == true else { return }
+        started = true
+        nodeHasPlayed = true
+        node.play()
+        updateAudibleLocked()
+    }
+
+    /// Must be called with `lock` held.
+    private func msLocked(_ frames: Int) -> Int {
+        guard let format, format.sampleRate > 0 else { return 0 }
+        return Int(Double(frames) / format.sampleRate * 1000)
+    }
+
+    /// What the phone says about its own playback (`nowPlaying`); see `phonePaused`. A pause
+    /// stops the node where it is, keeping what is scheduled; a resume plays it, from where it
+    /// stopped, once the prebuffer is met.
+    func setPhonePlaying(_ playing: Bool) {
+        lock.lock()
+        guard playing == phonePaused else { lock.unlock(); return }
+        phonePaused = !playing
+        if phonePaused {
+            if started {
+                node?.pause()
+                started = false
+                updateAudibleLocked()
+            }
+        } else {
+            startIfReadyLocked()
+        }
+        let heldMs = msLocked(pendingFrames)
+        lock.unlock()
+        if playing, heldMs > 0 { log?("phone resumed; playing the \(heldMs) ms held while paused") }
     }
 
     /// 0...1. Survives a flush, a reconnect and an idle teardown; the phone owns
@@ -272,10 +372,14 @@ final class Player {
     /// Drops everything scheduled and re-arms the prebuffer, so the next audio to
     /// arrive starts a fresh fill instead of playing out the old position first.
     /// Called when the phone seeks or changes track — that audio is wrong, not late.
+    /// Leaves `phonePaused` alone: a seek while paused stays paused, and the audio for the new
+    /// spot is held like any other.
     func flush() {
         lock.lock()
         generation &+= 1
+        queued.removeAll()
         pendingFrames = 0
+        nodeHasPlayed = false
         started = false
         updateAudibleLocked()
         let node = self.node
@@ -336,29 +440,23 @@ final class Player {
             }
         }
 
+        queued.append(buf)
         pendingFrames += frames
-        let shouldStart = !started && pendingFrames >= prebufferFrames
-        if shouldStart { started = true }
-        let gen = generation
-        updateAudibleLocked()
-
-        node.scheduleBuffer(buf) { [weak self] in
-            guard let self else { return }
-            self.lock.lock()
-            // A flush or an idle teardown already zeroed the count and discarded this
-            // buffer.
-            guard gen == self.generation else { self.lock.unlock(); return }
-            self.pendingFrames -= frames
-            self.updateAudibleLocked()
-            self.lock.unlock()
+        scheduleLocked(buf, on: node)
+        // The fail-safe in `phonePaused`: more than a paused phone can send means it is playing.
+        var overheldMs: Int?
+        if phonePaused, pendingFrames > maxHeldFrames {
+            phonePaused = false
+            overheldMs = msLocked(pendingFrames)
         }
-        // Under the lock and only on a running engine: `play()` on an engine a device change has
-        // just stopped raises an Objective-C exception, and outside the lock that change could
-        // land between the schedule above and this line. A stopped engine is about to be
-        // released by `configurationChanged`, and the next chunk starts a fresh one.
-        if shouldStart, engine?.isRunning == true { node.play() }
+        // Under the lock, so a device change cannot land between the schedule and the play.
+        startIfReadyLocked()
+        updateAudibleLocked()
         lock.unlock()
         if let reopenedMs { log?(String(format: "re-opened the output device in %.0fms", reopenedMs)) }
+        if let overheldMs {
+            log?("\(overheldMs) ms arrived while the phone said paused; taking it as playing")
+        }
     }
 
     func stop() {

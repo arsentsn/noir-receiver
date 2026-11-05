@@ -1,6 +1,7 @@
 // Renders AppIcon.icns for the bundle: the Blinds in white on the black macOS
-// squircle (Big Sur grid: 824/1024 content, ~22.5% corner radius). Run by
-// build.sh; compiled together with BlindsGlyph.swift, never into the app.
+// squircle (Big Sur grid: 824/1024 content, ~22.5% corner radius), in the "Mac finish"
+// chosen on 2026-11-05 (noir-player's `branding/receiver-icon.html`). Run by build.sh;
+// compiled together with BlindsGlyph.swift, never into the app.
 
 import AppKit
 
@@ -47,21 +48,62 @@ struct RenderIcon {
         let ctx = NSGraphicsContext.current!.cgContext
         let size = CGFloat(px)
 
-        // Big Sur icon grid: content squircle is 824/1024 of the canvas.
-        let inset = size * 100.0 / 1024.0
+        // Big Sur icon grid: content squircle is 824/1024 of the canvas. Every length below is
+        // in those 1024 units, times `u`.
+        let u = size / 1024
+        let inset = 100 * u
         let content = CGRect(x: inset, y: inset, width: size - 2 * inset, height: size - 2 * inset)
         let radius = content.width * 185.4 / 824.0
-        ctx.addPath(CGPath(roundedRect: content, cornerWidth: radius, cornerHeight: radius, transform: nil))
+        let squircle = CGPath(roundedRect: content, cornerWidth: radius, cornerHeight: radius, transform: nil)
+        let space = CGColorSpaceCreateDeviceRGB()
+
+        // The grid's drop shadow, cast by a plain black copy: a shadow set while the gradient
+        // draws would be cast by nothing, since a gradient fill is not a shape. y-up, so down
+        // is negative.
+        ctx.saveGState()
+        ctx.setShadow(offset: CGSize(width: 0, height: -12 * u), blur: 28 * u,
+                      color: CGColor(red: 0, green: 0, blue: 0, alpha: 0.35))
+        ctx.addPath(squircle)
         ctx.setFillColor(CGColor(red: 0, green: 0, blue: 0, alpha: 1))
         ctx.fillPath()
+        ctx.restoreGState()
 
-        // Same modest glyph scale as the Android launcher (0.50), same ink color — and since
-        // 2026-09-04 the same tonal grade, because this is ink on its own black squircle rather
-        // than a template the system re-colours. The popover and menu-bar marks stay flat for
-        // exactly that reason; see BlindsGlyph's `grade` note.
+        // A ground that lifts toward the top, #26262C to black, as native icons carry.
+        ctx.saveGState()
+        ctx.addPath(squircle)
+        ctx.clip()
+        let ground = CGGradient(colorsSpace: space, colors: [
+            CGColor(red: 0x26 / 255.0, green: 0x26 / 255.0, blue: 0x2C / 255.0, alpha: 1),
+            CGColor(red: 0, green: 0, blue: 0, alpha: 1),
+        ] as CFArray, locations: [0, 1])!
+        ctx.drawLinearGradient(ground, start: CGPoint(x: 0, y: content.maxY),
+                               end: CGPoint(x: 0, y: content.minY), options: [])
+        ctx.restoreGState()
+
+        // A hairline of light on the rim, fading out a quarter of the way down: stroke the
+        // squircle, clip to the stroke, and lay a white ramp over it.
+        let rimRect = content.insetBy(dx: 2 * u, dy: 2 * u)
+        let rim = CGPath(roundedRect: rimRect, cornerWidth: radius - 2 * u, cornerHeight: radius - 2 * u,
+                         transform: nil)
+        ctx.saveGState()
+        ctx.addPath(rim.copy(strokingWithWidth: 4 * u, lineCap: .butt, lineJoin: .miter, miterLimit: 10))
+        ctx.clip()
+        let light = CGGradient(colorsSpace: space, colors: [
+            CGColor(red: 1, green: 1, blue: 1, alpha: 0.22),
+            CGColor(red: 1, green: 1, blue: 1, alpha: 0),
+        ] as CFArray, locations: [0, 1])!
+        ctx.drawLinearGradient(light, start: CGPoint(x: 0, y: rimRect.maxY),
+                               end: CGPoint(x: 0, y: rimRect.maxY - rimRect.height * 0.25), options: [])
+        ctx.restoreGState()
+
+        // 0.64 of the content, not the Android launcher's 0.50: a launcher masks and crops its
+        // icon, macOS shows the whole tile, and at 0.50 the mark read small beside its Dock
+        // neighbours. Same ink, and the same tonal grade, because this is ink on its own ground
+        // rather than a template the system re-colours. The popover and menu-bar marks stay
+        // flat for exactly that reason; see BlindsGlyph's `grade` note.
         let ink = CGColor(red: 0xF0 / 255.0, green: 0xF1 / 255.0, blue: 0xF3 / 255.0, alpha: 1)
         ctx.setFillColor(ink)
-        BlindsGlyph.draw(in: ctx, rect: content, scale: 0.50, grade: ink)
+        BlindsGlyph.draw(in: ctx, rect: content, scale: 0.64, grade: ink)
 
         NSGraphicsContext.restoreGraphicsState()
         return rep.representation(using: .png, properties: [:])!

@@ -381,6 +381,8 @@ final class Session {
             note("now playing: \(np.title) — \(np.artist)\(album) "
                 + "[\(np.playing ? "playing" : "paused")]", listening: true)
             nowPlaying = np
+            // Before approval too: the player is built paused or playing to match.
+            player.setPhonePlaying(np.playing)
             onNowPlaying?(np)
         case .artwork:
             note("artwork \(payload.count) bytes")

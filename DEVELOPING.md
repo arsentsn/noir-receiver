@@ -316,8 +316,17 @@ which was the phone's buffer size in disguise — about 46 ms each — and meant
 label; an existing setting is converted once.)
 
 Seeking and skipping no longer pay that buffer twice — the phone sends a flush and
-this end drops what it had scheduled. Pause still trails by the buffer depth, on
-purpose: that audio is correct, just late, and dropping it would lose it.
+this end drops what it had scheduled.
+
+Pause is the phone's word, not the audio's. The phone tees what it *decodes*, and its sink
+keeps decoding for up to about a second after a pause, so playing whatever arrives ran the
+Mac on past every pause, and replayed a song's first second when the queue ran out (the
+phone parks at 0 and pauses). So `nowPlaying`'s `playing == false` pauses the player node
+where it is, and what arrives after is held; `playing == true` plays it, which is exactly
+what the phone plays first. Held audio survives the 30s release of the output device, and a
+seek while paused stays paused. Fail-safe, since a missed resume would be silence for good:
+more than 4 s arriving while "paused" is taken as playing (`Player.phonePaused`).
+`./protocol-test.py` covers all three.
 
 It publishes to `MPNowPlayingInfoCenter` and registers `MPRemoteCommandCenter` handlers,
 which is what should make macOS treat it as a real music app — F7/F8/F9 media keys, and
