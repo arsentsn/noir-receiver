@@ -278,7 +278,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if text != songText {
             songText = text
             songWidth = text.map(MenuBarLayout.textWidth) ?? 0
-            pass = nil
+            endPass() // not just `pass = nil`: that left the 60fps timer redrawing until quit
             startPass(leadIn: Marquee.leadIn)
         }
         // `squareLength` for the mark alone, as it always was; the song's own width otherwise, so
