@@ -27,7 +27,11 @@
 - **Only your phones.** A new phone has to be allowed once, so nobody else on your Wi-Fi can play
   through your Mac.
 
-## Install on a Mac
+## Install
+
+<!-- Noir Player links to #install: keep this heading. -->
+
+### On a Mac
 
 **The easy way.** Open Terminal (press ⌘ Space, type *Terminal*, press Return), paste this line,
 press Return:
@@ -47,7 +51,7 @@ because the developer cannot be verified"*). That's because the app isn't signed
 developer account. Click **Done**, open **System Settings → Privacy & Security**, scroll down and
 click **Open Anyway**. You only do this once.
 
-## Install on Windows
+### On Windows
 
 For Windows 10 (version 1809 or later) and 11.
 
