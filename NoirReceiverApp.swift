@@ -63,6 +63,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         statusItem.button?.target = self
         statusItem.button?.action = #selector(togglePopover)
+        // A status button sends its action on left mouse up only; right-click opens the same popover.
+        statusItem.button?.sendAction(on: [.leftMouseUp, .rightMouseUp])
         if let button = statusItem.button {
             hover = HoverWatcher(view: button) { [weak self] in
                 self?.startPass(leadIn: Self.askedLeadIn)
