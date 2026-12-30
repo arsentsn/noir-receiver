@@ -17,6 +17,9 @@ cd noir-receiver && ./build.sh app && open "Noir Receiver.app"
 Bump `ReceiverVersion` in `Receiver.swift`, then push a tag `v` + that version.
 `.github/workflows/release.yml` builds the universal, ad-hoc signed app and attaches
 `Noir-Receiver.zip`: the asset name `install.sh` and the README's download link fetch, so keep it.
+The same tag ships Windows: bump `version` in `windows/Cargo.toml` to match (`windows/check.sh` and
+the workflow refuse a mismatch), and the workflow attaches `Noir-Receiver.exe`, which
+`windows/install.ps1` fetches.
 
 ## README images
 
@@ -337,6 +340,42 @@ extra plumbing.
 Verified 2026-08-07: F8 paused and resumed a phone-side stream. `Session.send` logs
 `sending …`, which is the way to tell "the key never reached us" from "we sent it and
 the phone ignored it".
+
+## Windows
+
+`windows/` is the same receiver for Windows 10 and 11, in Rust: one .exe of about a megabyte that
+needs nothing installed. The protocol above, the pairing rules and the pause rule are the same, so
+**a change to one receiver's behaviour is a change to both**, and `protocol-test.py` runs against
+either.
+
+```sh
+rustup target add x86_64-pc-windows-gnu && brew install mingw-w64   # once, on a Mac
+windows/build.sh    # windows/dist/Noir-Receiver.exe
+windows/check.sh    # version, unit and pairing tests, protocol-test.py, and the Windows compile
+```
+
+Most of it is not Windows code, and those tests run on a Mac: `protocol.rs`, `receiver.rs` (the
+listener, sessions and pairing), `player.rs` (the queue), `eq.rs` and `mark.rs` (ports of
+`EqAnalyser.swift` and `BlindsEqMark.swift`: change them together), `advert.rs` and `art.rs`. What
+is: `output.rs` (WASAPI) and `app/` (tray, windows, media keys, registry).
+
+Where it differs from the Mac, and why:
+
+- **The mark is a tray icon**, a bitmap Explorer is handed 20 times a second. Windows has no room
+  beside it for text, so there is no Song style or progress line: the tooltip has the song.
+- **No device is opened until something should be heard**, and the default output is asked for again
+  each second, so switching to headphones re-opens there.
+- **The windows are drawn by hand** (Direct2D, `ui.rs`). They work from the keyboard, but a screen
+  reader gets only the tray icon's tooltip.
+- **mDNS is a library** (`mdns-sd`), not Windows' own, so the advertising that ships is what a Mac
+  can test. IPv4 only.
+- **Settings are in the registry**, under `HKCU\Software\Noir Receiver`. The log is
+  `%LOCALAPPDATA%\Noir Receiver\log.txt`, begun again at each start and without song titles.
+
+**Run on a real PC by the owner, and it works** (2026-12-30). Not reported on one by one, and not
+something Wine could show: the media card and media keys, switching output mid-song, waking from
+sleep, a scaled or second display, and `install.ps1`. Under Wine, discovery fails: it cannot list
+network adapters.
 
 ## Not done yet
 

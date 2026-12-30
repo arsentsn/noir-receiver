@@ -1,6 +1,7 @@
 # Push a tag `vX.Y.Z` (matching `ReceiverVersion` in Receiver.swift) and this attaches
-# `Noir-Receiver.zip` to a GitHub release. `install.sh` and the README's download link both fetch
-# `releases/latest/download/Noir-Receiver.zip`, so the asset name is the contract: keep it.
+# `Noir-Receiver.zip` and `Noir-Receiver.exe` to a GitHub release. `windows/install.ps1` fetches the
+# second; `install.sh` and the README's download link both fetch
+# `releases/latest/download/Noir-Receiver.zip`, so the asset names are the contract: keep them.
 name: release
 on:
   push:
@@ -16,11 +17,18 @@ jobs:
         run: |
           v=$(sed -n 's/^public let ReceiverVersion = "\([^"]*\)".*/\1/p' Receiver.swift)
           [ "v$v" = "$GITHUB_REF_NAME" ] || { echo "tag $GITHUB_REF_NAME, source says $v"; exit 1; }
+          w=$(sed -n 's/^version = "\([^"]*\)".*/\1/p' windows/Cargo.toml | head -1)
+          [ "v$w" = "$GITHUB_REF_NAME" ] || { echo "tag $GITHUB_REF_NAME, Cargo.toml says $w"; exit 1; }
       # The tests ran on this commit's push (check.yml); this job only packages.
       - run: ./build.sh app universal
       - name: Zip
         run: ditto -c -k --keepParent "Noir Receiver.app" Noir-Receiver.zip
+      - name: Windows
+        run: |
+          brew install mingw-w64
+          rustup target add x86_64-pc-windows-gnu
+          windows/build.sh
       - name: Release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" Noir-Receiver.zip --title "Noir Receiver ${GITHUB_REF_NAME#v}" --generate-notes
+        run: gh release create "$GITHUB_REF_NAME" Noir-Receiver.zip windows/dist/Noir-Receiver.exe --title "Noir Receiver ${GITHUB_REF_NAME#v}" --generate-notes

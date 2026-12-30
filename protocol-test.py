@@ -8,18 +8,21 @@ a phone-side test can never reach, because the phone always speaks the newest ve
 it knows.
 
     ./protocol-test.py            # builds nothing; expects ./noir-receiver to exist
+    ./protocol-test.py PATH ...   # another receiver: the Windows one's CLI (windows/check.sh)
 
 Audio is a 440Hz tone, so a failing case is audible as well as asserted.
 """
 
 import math
 import re
+import shutil
 import socket
 import struct
 import subprocess
 import sys
 import time
 
+RECEIVER = sys.argv[1:] or ["./noir-receiver"]  # what to run, before the port
 PORT = 40561  # not the default: never fight a receiver the user is actually running
 ASK_PORT = 40562  # a second receiver, with approval on, for the cases that need it
 RATE, CHANNELS = 44100, 2
@@ -85,13 +88,16 @@ class Receiver:
     def __init__(self, port=PORT, extra=()):
         self.port = port
         self.proc = subprocess.Popen(
-            ["./noir-receiver", str(port), *extra],
-            stderr=subprocess.PIPE, stdout=subprocess.DEVNULL, text=True,
+            [*RECEIVER, str(port), *extra],
+            stderr=subprocess.PIPE, stdout=subprocess.DEVNULL, text=True, encoding="utf-8",
             bufsize=1)
         self.lines = []
         import threading
         threading.Thread(target=self._drain, daemon=True).start()
-        time.sleep(1.0)  # let the listener bind
+        # Until it says it is bound: usually well under a second, longer under Wine.
+        deadline = time.time() + 20
+        while time.time() < deadline and not any("listening on" in l for l in self.lines):
+            time.sleep(0.05)
 
     def _drain(self):
         for line in self.proc.stderr:
@@ -574,6 +580,9 @@ def case_no_leaks(r):
     stored on that session, and `leaks` reported a `ROOT CYCLE: <Session>` per connection, each
     holding a player, a read buffer and the last cover. Runs last, so it covers every case."""
     print("leaks")
+    if not shutil.which("leaks"):
+        print("  skip  no `leaks` on this system")
+        return
     time.sleep(1)
     out = subprocess.run(["leaks", str(r.proc.pid)], capture_output=True, text=True).stdout
     summary = next((l for l in out.splitlines() if "leaks for" in l), "")

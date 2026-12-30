@@ -19,3 +19,14 @@ jobs:
       - run: ./build.sh
       - run: ./eq-check
       - run: ./protocol-test.py
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo test --release --locked
+        working-directory: windows
+      - run: cargo build --release --locked
+        working-directory: windows
+      - run: python protocol-test.py windows/target/release/noir-receiver-cli.exe
+        env:
+          PYTHONUTF8: 1
