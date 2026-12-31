@@ -5,7 +5,7 @@ mod advert;
 mod art;
 pub mod eq;
 pub mod mark;
-mod output;
+pub mod output;
 mod player;
 pub mod protocol;
 pub mod receiver;

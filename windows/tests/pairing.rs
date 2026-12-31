@@ -6,6 +6,8 @@ use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::time::{Duration, Instant};
 
+use noir_receiver::output::Device;
+use noir_receiver::protocol::WavFormat;
 use noir_receiver::receiver::{Config, KnownPhone, Receiver, Snapshot};
 
 fn receiver(port: u16, known: &[(&str, bool)]) -> Receiver {
@@ -30,6 +32,7 @@ fn receiver(port: u16, known: &[(&str, bool)]) -> Receiver {
     r
 }
 
+#[track_caller]
 fn until(r: &Receiver, f: impl Fn(&Snapshot) -> bool) -> Snapshot {
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
@@ -100,7 +103,12 @@ fn allow_plays_and_is_remembered() {
 
     // Audio plays, and the same phone is not asked about again.
     s.write_all(&frame(1, &[0; 88200])).unwrap();
-    until(&r, |s| s.live.as_ref().is_some_and(|l| l.audible));
+    // GitHub's Windows machines have no output device, so nothing is ever audible on one. Any other
+    // reason the device will not open is a failure.
+    match Device::open(WavFormat { rate: 44100, channels: 2 }) {
+        Ok(_) => drop(until(&r, |s| s.live.as_ref().is_some_and(|l| l.audible))),
+        Err(why) => assert!(why.to_string().contains("0x80070490"), "{why}"),
+    }
     drop(s);
     until(&r, |s| s.live.is_none());
     let _again = phone(40571, 7, true);
