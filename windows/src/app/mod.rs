@@ -39,7 +39,8 @@ use ui::{Input, Theme};
 use views::{Action, Popover, Settings};
 
 const SHELL: PCWSTR = w!("NoirReceiverShell");
-const WINDOW: PCWSTR = w!("NoirReceiverWindow");
+const POPOVER: PCWSTR = w!("NoirReceiverWindow");
+const SETTINGS: PCWSTR = w!("NoirReceiverSettings");
 const TITLE: PCWSTR = w!("Noir Receiver");
 
 const CHANGED: u32 = WM_APP;
@@ -115,7 +116,12 @@ fn start(background: bool) -> Result<()> {
 
         let module = GetModuleHandleW(None)?;
         let icon = LoadIconW(Some(module.into()), PCWSTR(1 as *const u16)).unwrap_or_default();
-        for (name, style) in [(SHELL, WNDCLASS_STYLES(0)), (WINDOW, CS_DROPSHADOW)] {
+        for (name, style) in [
+            (SHELL, WNDCLASS_STYLES(0)),
+            (POPOVER, CS_DROPSHADOW),
+            // Its title bar already brings Windows' own shadow; asking for one doubled it.
+            (SETTINGS, WNDCLASS_STYLES(0)),
+        ] {
             RegisterClassW(&WNDCLASSW {
                 style,
                 lpfnWndProc: Some(procedure),
@@ -157,7 +163,7 @@ fn start(background: bool) -> Result<()> {
         }));
 
         let popover = Surface::new(
-            WINDOW,
+            POPOVER,
             TITLE,
             WS_POPUP,
             WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
@@ -397,7 +403,7 @@ impl App {
         if self.settings.is_none() {
             let style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU;
             let made = Surface::new(
-                WINDOW,
+                SETTINGS,
                 w!("Noir Receiver Settings"),
                 style,
                 WINDOW_EX_STYLE(0),
